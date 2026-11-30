@@ -1,6 +1,6 @@
 {
   "name": "Currency",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Gunhan Selas",
   "description": "Currency conversion with daily rates from Frankfurter: 100 usd to eur, $100 in try, 129usd",
   "apiVersion": 1,

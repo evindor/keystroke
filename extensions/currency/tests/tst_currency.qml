@@ -95,6 +95,10 @@ TestCase {
     compare(Currency.buildCache(bad, "x"), null)                                            // a duplicate
     bad = goodRows(); bad[3].rate = "170"
     compare(Currency.buildCache(bad, "x"), null)
+    var mixed = goodRows()                                                                   // crypto tokens are skipped, not fatal
+    mixed.splice(1, 0, { base: "EUR", quote: "AAVE", rate: 0.012, date: "2026-09-09" }, { base: "EUR", quote: "USDT", rate: 1.09, date: "2026-09-09" })
+    var kept = Currency.buildCache(mixed, "x")
+    verify(kept !== null && kept.rates.USD.rate === 1.5 && !kept.rates.AAVE && !kept.rates.USDT)
     verify(Currency.parseResponse(JSON.stringify(goodRows()), "x") !== null)
     compare(Currency.parseResponse("<html>", "x"), null)
     compare(Currency.parseResponse('{"message":"not found"}', "x"), null)
