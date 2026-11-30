@@ -1,6 +1,20 @@
 > Historical checkpoints below include retired local-model and forked-Voxtype implementations. Current build: [Codex integration verification](codex-integration-verification.md).
 
 
+## Currency: skip non-ISO quotes in the Frankfurter table (2026-11-30)
+
+- Frankfurter's `/v2/rates` now lists crypto tokens next to the ECB
+  currencies (AAVE, ALGO, ATOM, AVAX, HBAR, LINK, MANA, NEAR, ONDO, USDC,
+  USDT). `buildCache` rejected the whole table on the first quote that is
+  not three letters, so every conversion failed with "Frankfurter's answer
+  could not be read". Such quotes are now skipped; every other check on a
+  row still rejects the table. Currency extension 1.0.0 → 1.0.1.
+- Passed: `bin/keystroke check-extensions extensions/currency` with a new
+  case in `tst_currency.qml` (AAVE and USDT among good rows: table kept,
+  tokens dropped), which fails on the old code; the patched `parseResponse`
+  on the live answer (200 rows → 189 rates); `100 CHF` in the real palette
+  after `omarchy-restart-shell`.
+
 ## Copy a file or its path from file search (2026-10-24)
 
 - From #21. In Files results, `Ctrl+C` copies the entry itself as a

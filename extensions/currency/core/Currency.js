@@ -83,7 +83,10 @@ function buildCache(rows, fetchedAt) {
   var rates = {}
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i]
-    if (!r || r.base !== "EUR" || !/^[A-Z]{3}$/.test(String(r.quote)) || typeof r.rate !== "number" || !isFinite(r.rate) || r.rate <= 0
+    // Frankfurter also lists crypto tokens (AAVE, USDT, ...): skip any quote
+    // that is not a three-letter code rather than rejecting the whole table.
+    if (r && !/^[A-Z]{3}$/.test(String(r.quote))) continue
+    if (!r || r.base !== "EUR" || typeof r.rate !== "number" || !isFinite(r.rate) || r.rate <= 0
         || rates[r.quote] || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.date))) return null
     rates[r.quote] = { rate: r.rate, date: r.date }
   }
