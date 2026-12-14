@@ -47,6 +47,9 @@ ShellRoot {
     test.check(palette.scope === "applications", "an enabled apps route still opens Applications")
     test.check(palette.scopeTitle === "Applications", "the enabled breadcrumb is preserved")
     test.check(palette.statusMessage === "", "an enabled route has no warning")
+
+    palette.open('{"mode":"keybindings"}')
+    test.check(!palette.opened, "Omarchy's keybindings mode hands off to its picker instead of opening the root palette")
     palette.cancel()
     console.log("PASS palette routes")
     Qt.quit()
@@ -61,4 +64,4 @@ ShellRoot {
     output = result.stdout + result.stderr
     assert "PASS palette routes" in output and "FAIL" not in output, output
     assert "TypeError" not in output and "ReferenceError" not in output, output
-    print("PASS palette routes: disabled providers fall back to root; enabled routes remain scoped")
+    print("PASS palette routes: disabled providers fall back to root; enabled routes remain scoped; keybindings mode hands off to the picker")
