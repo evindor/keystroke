@@ -1,6 +1,31 @@
 > Historical checkpoints below include retired local-model and forked-Voxtype implementations. Current build: [Codex integration verification](codex-integration-verification.md).
 
 
+## Super+K opens the keybindings list on Omarchy 4.6 (2026-12-14)
+
+- From #62. Omarchy 4.6 binds `Super+K` to the menu route
+  `learn.keybindings`, which summons the menu with `{"mode":"keybindings"}`.
+  `open()` handled only `select` and `input`, so the request fell through to
+  `openRoute("root")` and showed the root palette, the same as `Super+Space`.
+  That mode now closes the palette and runs Omarchy's own picker, the
+  fallback branch of `omarchy-menu-keybindings`: `omarchy-menu-select`
+  sends the list back as a `select` request and the chosen row is dispatched
+  with `omarchy-menu-keybindings --dispatch`. Super+K shows the dedicated
+  "Keybindings" list (`SUPER + K -> Keybindings`), as on a stock menu.
+  An earlier version of this change opened the Hotkeys scope instead; in use
+  that read as the same palette as `Super+Space`.
+- Passed: `tests/palette_route_check.py` extended: `open('{"mode":"keybindings"}')`
+  leaves the palette closed instead of opening the root; the assertion fails
+  without the change. In a running shell (Omarchy 4.6.1-1),
+  `hyprctl dispatch 'hl.dsp.global("omarchy:menu.learn.keybindings")'`
+  then `inspect` gives mode `select`, 253 rows, first `SUPER + K -> Keybindings`;
+  `omarchy:menu.root` still opens the root palette. qmltestrunner (279 QML
+  tests), every other integration check and `tests/lint.sh` pass.
+- Not run here: `tests/matching_engine_check.py` (no Rust toolchain on this
+  machine). `tests/hotkeys_check.py` fails on "Close window availability
+  follows the host binding" with and without this change (it reads the host's
+  live binds). Not exercised: choosing a row from the list.
+
 ## Copy a file or its path from file search (2026-10-24)
 
 - From #21. In Files results, `Ctrl+C` copies the entry itself as a

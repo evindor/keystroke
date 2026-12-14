@@ -46,7 +46,19 @@ Item {
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
     if (payload.fontFamily) root.fontFamily = payload.fontFamily
     if (payload.mode === "select" || payload.mode === "input") root.openDmenu(payload)
+    else if (payload.mode === "keybindings") root.openKeybindings()
     else root.openRoute(payload.initialMenu || payload.menu || "root", payload)
+  }
+  // Omarchy 4.6 summons its keybindings list (Super+K) as mode "keybindings".
+  // Run Omarchy's own picker over the dmenu protocol, as omarchy-menu-keybindings
+  // does without a shell menu: the list comes back here as a select request.
+  readonly property string keybindingsPicker: 'r=$(omarchy-menu-keybindings --records) || exit; ' +
+    's=$(cut -f1 <<<"$r" | omarchy-menu-select "$(omarchy-i18n keybindings.title)" -- --width 800 --height 500); ' +
+    '[[ -n $s ]] || exit 0; l=$(awk -F "\t" -v s="$s" \'$1 == s { print; exit }\' <<<"$r"); ' +
+    'exec omarchy-menu-keybindings --dispatch "$(cut -f2 <<<"$l")" "$(cut -f3- <<<"$l")"'
+  function openKeybindings() {
+    root.cancel()
+    Util.execDetached(root.keybindingsPicker)
   }
   // The hotkey's second tap reaches us as the shell's close(): with the voice
   // integration on, that tap starts dictation and a third one stops it; Esc
