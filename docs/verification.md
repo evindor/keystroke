@@ -1,6 +1,62 @@
 > Historical checkpoints below include retired local-model and forked-Voxtype implementations. Current build: [Codex integration verification](codex-integration-verification.md).
 
 
+## Faster palette open and opt-in warm window (2026-12-23)
+
+- Live profiling on Arch Linux / Omarchy (Qt 6.12.1, Quickshell 0.3.2
+  `2b4501a`, Hyprland 0.57.2, Radeon 880M/890M, single 3840x2160 monitor,
+  `Iosevka Nerd Font Mono` 14 MB per weight) showed ~290-426 ms from
+  `summon` to a responsive main thread: `PanelWindow` tears down its
+  Wayland surface and `QSGDefaultRenderContext` on hide, so each open
+  rebuilt four `QSGDistanceFieldGlyphCache` tables (`qt_fontHasNarrowOutlines`
+  / `FT_Load_Glyph`, ~220-250 ms), `prewarm` ran `catalogFor()` at
+  `interval: 0` before the opening frame (~30-38 ms), `openRoute()` wiped
+  rows via `applyRows([])` immediately before `runQuery()`, and
+  `OmarchyMenu.catalogVisible()` walked `itemOrder` quadratically.
+- Changes: opt-in `palette.keepWindowWarm` (default `false`; while hidden
+  and warm, drops to `WlrLayer.Bottom` with hidden content and an empty
+  input `Region` so it avoids an idle overlay surface and moves layers on
+  hide; screen reassignment unmaps/remaps through the `visible` binding so
+  Quickshell's visibility state stays consistent for later compositor
+  `closed` events, and runs before installing a new dmenu request; idle
+  `resourcesLost()` unmaps without a toast; `mask` binding gated on
+  `keepWindowWarm`), deferred `prewarm` (`interval: 120`, on-demand build
+  unchanged), removed redundant `applyRows([])` in `openRoute()`, and
+  indexed/depth-memoized `OmarchyMenu.catalogVisible()` with prototype-free
+  maps (`Object.create(null)` and `hasOwnProperty` in `item()`/`searchInfo()`).
+- Passed on Qt 6.12.1 / Quickshell 0.3.2: `bin/keystroke validate`;
+  `tests/lint.sh`; `qmltestrunner` (279 passed, 0 failed);
+  `tests/catalog_check.py` (extended with self-link cycles in both orders,
+  mutual cycles, depth-32 bounded chains in forward/reversed order and
+  prototype-collision names `constructor`, `toString`, `__proto__`);
+  `tests/palette_warm_check.py` (new: default-off unmap and inactive mask,
+  warm hide/reopen/live-toggle lifecycle, screen-switch during dmenu
+  replacement with exactly-once completion, silent idle graphics loss vs
+  notified active graphics loss, unsolicited `closed()` canceling pending
+  `warmStartup`, and deferred `prewarm` close/expiry/on-demand behavior);
+  and all 14 existing `tests/palette_*_check.py` checks.
+- Wayland verification:
+  - Live single-monitor Hyprland (`omarchy-shell` on 3840x2160): verified
+    `omarchy-menu` is not mapped when `keepWindowWarm` is `false` (default);
+    with `keepWindowWarm: true`, verified the same layer surface transitions
+    `Layer level 1 (bottom)` <-> `Layer level 3 (overlay)` on open/close, and
+    measured repeat opens dropping from ~290-426 ms (`ping1` 266-336 ms) to
+    ~35 ms IPC round-trip (`ping1` 13.5 ms = baseline IPC, 0 ms main-thread
+    stall; isolated Wayland `onFrameSwapped` 6-8 ms after first open).
+  - Isolated two-output headless Sway (`WLR_BACKENDS=headless`,
+    `WLR_HEADLESS_OUTPUTS=2`) with real Quickshell `PanelWindow`: verified
+    replacing an open picker while switching from output 1 to output 2 keeps
+    the new picker active (`opened=true`, `requestActive=true`,
+    `panelWarm=true`), and unplugging output 2 afterwards delivers `closed`
+    cleanly (`opened=false`, `requestActive=false`, `panelWarm=false`,
+    `d2-done` created without selection).
+- Not exercised: multi-monitor Hyprland hardware (including mixed DPI scales
+  and live `Hyprland.focusedMonitor` routing), live pointer scroll-without-
+  mouse-movement check after hide, Qt 6.11, `tests/hotkeys_check.py`,
+  `matching_worker_check.py` / `matching_engine_check.py`,
+  `voice_session_check.py`, `clipboard_*_check.py`, `codex_*_check.py`,
+  `tz_helper_check.py`, and `tools/check_extensions.py`.
+
 ## Copy a file or its path from file search (2026-10-24)
 
 - From #21. In Files results, `Ctrl+C` copies the entry itself as a

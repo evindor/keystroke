@@ -63,7 +63,7 @@ Item {
   })
 
   // ---------------------------------------------------------------- model
-  function item(id) { return root.items[id] || null }
+  function item(id) { return root.items && Object.prototype.hasOwnProperty.call(root.items, id) ? root.items[id] : null }
 
   function rebuildItemsFromSources() {
     var merged = MenuModel.mergeMenuSources(root.defaultMenuItems, root.userMenuItems)
@@ -282,12 +282,12 @@ Item {
   // Breadcrumb labels and search tokens per entry, kept until the model
   // changes so every keystroke hands the matcher the same strings.
   function searchInfo(id) {
-    var hit = root.pathCache[id]
+    var hit = root.pathCache && Object.prototype.hasOwnProperty.call(root.pathCache, id) ? root.pathCache[id] : null
     if (hit) return hit
     var labels = [], current = root.item(id), guard = 0
     while (current && current.id !== "root" && guard < 32) { labels.unshift(current.label); current = root.item(current.parent); guard++ }
     var entry = root.item(id)
-    hit = { labels: labels, path: labels.join(" › "), relative: ({}),
+    hit = { labels: labels, path: labels.join(" › "), relative: Object.create(null),
             keywords: entry ? (entry.aliases.join(" ") + " " + MenuModel.searchableToken(MenuModel.leafIdFor(id))).trim() : "" }
     root.pathCache[id] = hit
     return hit
@@ -330,29 +330,52 @@ Item {
     }
   }
 
-  function catalogVisible(entry, depth) {
-    if (!entry || (depth || 0) >= 32) return false
+  function catalogVisible(entry, depth, childrenByParent, memo) {
+    var d = depth || 0
+    if (!entry || d >= 32) return false
+    var key = entry.id + "\u001f" + d
+    if (memo[key] !== undefined) return memo[key]
     var current = entry, visited = 0
     while (current && visited++ < 32) {
-      if (current.when && root.whenResults[current.id] !== true) return false
+      if (current.when && root.whenResults[current.id] !== true) {
+        memo[key] = false
+        return false
+      }
       current = root.item(current.parent)
     }
-    if (current) return false
-    if (entry.kind === "action" || entry.provider) return true
-    var target = entry.kind === "link" ? entry.target : entry.id
-    for (var i = 0; i < root.itemOrder.length; i++) {
-      var child = root.item(root.itemOrder[i])
-      if (child && child.parent === target && root.catalogVisible(child, (depth || 0) + 1)) return true
+    if (current) {
+      memo[key] = false
+      return false
     }
+    if (entry.kind === "action" || entry.provider) {
+      memo[key] = true
+      return true
+    }
+    var target = entry.kind === "link" ? entry.target : entry.id
+    var children = childrenByParent[target] || []
+    for (var c = 0; c < children.length; c++) {
+      if (root.catalogVisible(children[c], d + 1, childrenByParent, memo)) {
+        memo[key] = true
+        return true
+      }
+    }
+    memo[key] = false
     return false
   }
 
   function catalog(ctx) {
     if (!root.rowsLoaded) return []
     var active = ctx.sub && root.item(ctx.sub) ? ctx.sub : "root", rows = []
+    var childrenByParent = Object.create(null), memo = Object.create(null)
+    for (var p = 0; p < root.itemOrder.length; p++) {
+      var itemEntry = root.item(root.itemOrder[p])
+      if (!itemEntry || !itemEntry.parent) continue
+      if (!childrenByParent[itemEntry.parent]) childrenByParent[itemEntry.parent] = []
+      childrenByParent[itemEntry.parent].push(itemEntry)
+    }
     for (var i = 0; i < root.itemOrder.length; i++) {
       var entry = root.item(root.itemOrder[i])
-      if (!entry || entry.id === "root" || !root.catalogVisible(entry)) continue
+      if (!entry || entry.id === "root" || !root.catalogVisible(entry, 0, childrenByParent, memo)) continue
       if (active !== "root" && !MenuModel.isDescendantOf(root.items, entry.id, active)) continue
       rows.push(root.rowFor(entry, root.relativeTo(entry.id, active).parent || entry.description, 1, ctx.settings.confirmDestructive !== false))
     }
