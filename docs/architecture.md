@@ -129,8 +129,10 @@ Errors retain lexical search and expose a retry in Settings > Matching. See
 Per keystroke the host does no catalog work: catalogs are enumerated once per summon,
 scope or configuration change and after a provider's `requery()`, kept with their
 intent descriptions, memoized lexical words/families and, per set of intent
-constraints, the filtered documents and a digest identifying them. The digest keys
-the request so an unchanged catalog is never serialized or re-sent. Frecency keys
+constraints, the filtered documents and a digest identifying them. On an empty-query
+open, speculative prewarming is deferred (120 ms) so the opening frame can paint
+first; typing earlier or opening with a query still builds the catalog on demand.
+The digest keys the request so an unchanged catalog is never serialized or re-sent. Frecency keys
 are memoized hashes (item hash, colon, query-context hash) computed once per row
 and once per query, never inside the sort. `tools/profile_palette.py` measures each
 phase offscreen against this machine's real providers.

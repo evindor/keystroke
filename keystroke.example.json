@@ -5,7 +5,8 @@
     "accent": "theme",
     "showPreview": true,
     "animations": "snappy",
-    "windowTransition": "instant"
+    "windowTransition": "instant",
+    "keepWindowWarm": false
   },
   "voice": {
     "enabled": true,

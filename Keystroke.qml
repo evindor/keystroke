@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -123,7 +124,9 @@ Item {
       description: "Off shows every change at once; Snappy ties changes together over a couple of frames; Fluid eases them" },
     { key: "windowTransition", type: "enum", label: "Window transition", "default": "instant", options: ["instant", "fade", "slide"],
       optionLabels: { instant: "Instant", fade: "Fade", slide: "Slide up" },
-      description: "Instant maps and unmaps the palette at once; Fade and Slide up follow the animation tier" }
+      description: "Instant maps and unmaps the palette at once; Fade and Slide up follow the animation tier" },
+    { key: "keepWindowWarm", type: "boolean", label: "Keep window warm", "default": false,
+      description: "Keep the Wayland layer surface mapped (hidden on the bottom layer and click-through) between opens for faster reopening; uses extra GPU memory and places the surface on the client-reported focused monitor" }
   ]
   property var paletteSettings: Settings.values(config, ["palette"], paletteSchema)
   readonly property var matchingSchema: SmartMatch.SCHEMA
@@ -662,8 +665,13 @@ Item {
     root.keepEnabledScope()
     search.text = payload && payload.query ? String(payload.query) : ""
     root.resetSelection()
-    root.applyRows([])
-    root.opened = true
+    root.panelPreparing = true
+    try {
+      root.preparePanel()
+      root.opened = true
+    } finally {
+      root.panelPreparing = false
+    }
     root.notifyOpened()
     root.runQuery()
     Qt.callLater(function() {
@@ -689,23 +697,29 @@ Item {
     clipboardTransfer.cancel()
     if (root.dmenuActive && root.requestActive) root.finishRequest(null)   // a new caller cancels the previous one
     root.voiceCancel()
-    root.mode = payload.mode === "input" ? "input" : "select"
-    root.dmenuPrompt = String(payload.prompt || (root.mode === "input" ? "Input" : "Select"))
-    root.dmenuOptions = Array.isArray(payload.options) ? payload.options : []
-    root.selectionFile = String(payload.selectionFile || "")
-    root.doneFile = String(payload.doneFile || "")
-    root.requestActive = !!root.doneFile
-    root.dmenuWidth = Math.max(1, Number(payload.width || 300))
-    root.dmenuMaxHeight = Math.max(0, Number(payload.maxHeight || 0))
-    root.scope = ""; root.scopeTitle = root.dmenuPrompt; root.history = []
-    root.confirmPending = null
-    root.errorMessage = ""
-    root.statusMessage = ""
-    root.graphicsLossReported = false
-    search.text = ""
-    root.resetSelection()
-    root.applyRows([])
-    root.opened = true
+    root.panelPreparing = true
+    try {
+      root.preparePanel()
+      root.mode = payload.mode === "input" ? "input" : "select"
+      root.dmenuPrompt = String(payload.prompt || (root.mode === "input" ? "Input" : "Select"))
+      root.dmenuOptions = Array.isArray(payload.options) ? payload.options : []
+      root.selectionFile = String(payload.selectionFile || "")
+      root.doneFile = String(payload.doneFile || "")
+      root.requestActive = !!root.doneFile
+      root.dmenuWidth = Math.max(1, Number(payload.width || 300))
+      root.dmenuMaxHeight = Math.max(0, Number(payload.maxHeight || 0))
+      root.scope = ""; root.scopeTitle = root.dmenuPrompt; root.history = []
+      root.confirmPending = null
+      root.errorMessage = ""
+      root.statusMessage = ""
+      root.graphicsLossReported = false
+      search.text = ""
+      root.resetSelection()
+      root.applyRows([])
+      root.opened = true
+    } finally {
+      root.panelPreparing = false
+    }
     root.runQuery()
     Qt.callLater(function() { search.forceActiveFocus() })
   }
@@ -749,18 +763,33 @@ Item {
 
   // A compositor close or allocation failure must not leave a logically open
   // palette (or a dmenu caller waiting). There is no surface left to animate.
-  function windowClosed() {
-    if (!root.opened && !root.closing) return
+  function windowClosed(force) {
+    if (root.panelSwitchingScreen && !force) return
+    warmStartup.stop()
+    if (!root.opened && !root.closing) {
+      root.panelWarm = false
+      root.panelWasActiveOnClose = false
+      return
+    }
+    root.panelWasActiveOnClose = true
     // A palette already leaving was canceled when it started to; a second
     // cancel would drop the paste that close left running.
     if (root.opened) root.cancel()
+    root.panelWarm = false
     root.snapWindow()
   }
   // The two signals may arrive in either order, so the report does not depend
   // on the palette still being open; it is made once until the next open.
   property bool graphicsLossReported: false
   function graphicsLost() {
-    root.windowClosed()
+    var active = root.opened || root.closing || root.panelWasActiveOnClose
+    root.windowClosed(true)
+    root.panelWasActiveOnClose = false
+    if (!active) {
+      root.graphicsLossReported = true
+      console.warn("keystroke: warm launcher window lost its graphics resources while closed")
+      return
+    }
     if (root.graphicsLossReported) return
     root.graphicsLossReported = true
     root.errorMessage = "The launcher window lost its graphics resources. GPU memory may be exhausted; free some and try again."
@@ -809,12 +838,13 @@ Item {
   function invalidateCatalog() {
     root.catalogCache = null
     root.invalidateProviders()
-    // The first keystroke should not pay for the enumeration: build it while
-    // the palette sits open with nothing typed.
+    // Defer catalog prewarming past the opening turn so an empty-query open
+    // can paint sooner; typing earlier (or opening with a query) still builds
+    // the catalog on demand in runQuery().
     if (root.opened && !root.dmenuActive) prewarm.restart()
   }
   Timer {
-    id: prewarm; interval: 0
+    id: prewarm; interval: 120
     onTriggered: {
       if (!root.opened || root.dmenuActive || root.providerViewActive || root.catalogCache) return
       if (!SmartMatch.enabled(root.matchingSettings.mode, !!root.voiceRawText)) return
@@ -1309,27 +1339,148 @@ Item {
     return Math.min(count, maxRows) * (rowHeight + rowSpacing)
   }
 
+  // Optionally keep the Wayland layer surface mapped between summons so Qt
+  // does not tear down QSGDefaultRenderContext and rebuild multi-weight
+  // distance-field glyph caches on every open. While closed and warm, the
+  // surface drops to the bottom layer with hidden content and an empty input
+  // mask so it stays click-through and avoids blocking fullscreen direct
+  // scanout. Off by default; offscreen harnesses without a `mask` property
+  // always unmap on close.
+  readonly property bool panelShown: root.opened || root.closing
+  readonly property bool panelWarmCapable: "mask" in panel
+  readonly property bool keepWindowWarm: root.panelWarmCapable && paletteSettings.keepWindowWarm === true
+  property bool panelWarm: false
+  property bool panelPreparing: false
+  property bool panelBottomUnsettled: false
+  property bool panelScreenPinned: false
+  property bool panelSwitchingScreen: false
+  property bool panelWasActiveOnClose: false
+
+  onKeepWindowWarmChanged: {
+    if (root.keepWindowWarm) {
+      if (root.opened) root.panelWarm = true
+      else if (!root.graphicsLossReported) warmStartup.restart()
+    } else {
+      warmStartup.stop()
+      root.panelWarm = false
+      root.clearPanelScreen()
+    }
+  }
+
+  function setPanelScreen(target) {
+    if (!root.panelWarmCapable) return
+    if (target) {
+      root.panelScreenPinned = true
+      if (panel.screen === target) return
+    } else {
+      if (!root.panelScreenPinned) return
+      root.panelScreenPinned = false
+      if (panel.screen === null) return
+    }
+    root.panelSwitchingScreen = true
+    try { panel.screen = target }
+    finally { root.panelSwitchingScreen = false }
+  }
+
+  function clearPanelScreen() {
+    root.setPanelScreen(null)
+  }
+
+  function remapPanelIfUnsettled() {
+    if (!root.panelBottomUnsettled || !panel.visible) return
+    root.panelBottomUnsettled = false
+    try { root.panelSwitchingScreen = true }
+    finally { root.panelSwitchingScreen = false }
+  }
+
+  function preparePanel() {
+    warmStartup.stop()
+    root.panelWasActiveOnClose = false
+    if (!root.keepWindowWarm) return
+    var screens = Quickshell.screens || []
+    if (screens.length <= 1) {
+      root.clearPanelScreen()
+      root.panelWarm = true
+      root.remapPanelIfUnsettled()
+      return
+    }
+    var mon = Hyprland.focusedMonitor
+    var target = null
+    if (mon && mon.name) {
+      for (var i = 0; i < screens.length; i++) {
+        if (screens[i] && screens[i].name === mon.name) { target = screens[i]; break }
+      }
+    }
+    if (target) {
+      root.setPanelScreen(target)
+      root.panelWarm = true
+      root.remapPanelIfUnsettled()
+    } else {
+      // Focused monitor is unknown or unmatched: unmap and clear any pinned
+      // screen so the compositor picks the focused output on map instead of
+      // reusing a stale output.
+      root.panelWarm = false
+      root.panelSwitchingScreen = true
+      try {
+        if (root.panelScreenPinned) {
+          root.panelScreenPinned = false
+          panel.screen = null
+        }
+      } finally {
+        root.panelSwitchingScreen = false
+      }
+    }
+  }
+
+  Timer {
+    id: warmStartup
+    interval: 800
+    onTriggered: {
+      if (!root.keepWindowWarm || root.graphicsLossReported || root.opened || root.closing || root.panelPreparing || (Quickshell.screens || []).length === 0) return
+      // Track that this idle Bottom surface has not yet swapped its first frame:
+      // Hyprland ignores set_layer before the first buffer commit, so an open
+      // arriving before frameSwapped must unmap/remap directly on Overlay.
+      if (!panel.visible) root.panelBottomUnsettled = true
+      root.panelWarm = true
+    }
+  }
+  Component.onCompleted: if (root.keepWindowWarm) warmStartup.start()
+
+  Region { id: panelMask; item: root.opened ? scrimRect : null }
+  Binding { target: panel; property: "mask"; value: panelMask; when: root.keepWindowWarm }
+
   Connections {
     target: panel
+    function onVisibleChanged() { if (!panel.visible) root.panelBottomUnsettled = false }
     function onResourcesLost() { root.graphicsLost() }
     function onClosed() { root.windowClosed() }
+  }
+  Connections {
+    target: scrimRect.Window.window
+    function onFrameSwapped() { root.panelBottomUnsettled = false }
   }
 
   PanelWindow {
     id: panel
-    visible: root.opened || root.closing
+    // Drop the warm hidden surface to the bottom layer so no idle overlay
+    // blocks fullscreen direct scanout and hiding forces a pointer refocus.
+    // Declared before `visible` and raised via `panelPreparing` before
+    // preparePanel() so any surface creation during open starts on Overlay
+    // (Hyprland ignores set_layer on the initial map commit).
+    WlrLayershell.layer: (!root.keepWindowWarm || root.panelShown || root.panelPreparing) ? WlrLayer.Overlay : WlrLayer.Bottom
+    visible: !root.panelSwitchingScreen && (root.panelShown || root.panelWarm)
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "omarchy-menu"
-    WlrLayershell.layer: WlrLayer.Overlay
     // A launch must find the keyboard free at once, however long the fade-out runs.
     WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-    Rectangle { anchors.fill: parent; color: root.scrim; opacity: root.reveal; MouseArea { anchors.fill: parent; onClicked: root.cancel() } }
+    Rectangle { id: scrimRect; visible: root.panelShown; anchors.fill: parent; color: root.scrim; opacity: root.reveal; MouseArea { anchors.fill: parent; onClicked: root.cancel() } }
 
     BorderSurface {
       id: card
+      visible: root.panelShown
       width: Math.min(root.dmenuActive ? Style.space(root.dmenuWidth) : Style.space(root.compact ? 640 : 760), panel.width - Style.gapsOut * 2)
       height: root.dmenuActive
         ? Math.min(root.headerHeight + (root.mode === "input" ? Style.space(12) : root.dmenuRowsHeight + Style.space(20)), panel.height - Style.gapsOut * 2)
